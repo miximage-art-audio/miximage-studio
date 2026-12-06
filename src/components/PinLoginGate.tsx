@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
-import miximageLogo from '../assets/images/miximage_logo.png';
+import { STUDIO_LOGO_URL } from '../engine/demoArtworks';
 import { verifyPin } from '../engine/pinAuth';
 
 interface PinLoginGateProps {
@@ -37,27 +37,30 @@ export const PinLoginGate: React.FC<PinLoginGateProps> = ({ onAuthenticated }) =
   };
 
   return (
-    <div className="min-h-screen bg-[#090D16] text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Subtle studio ambient glow */}
+    <div className="min-h-screen metal-canvas-bg text-[#11161E] flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+      {/* Subtle 3D curved metallic vignette */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(14,165,233,0.12),transparent_55%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_28%,rgba(255,255,255,0.45),transparent_60%)]"
       />
 
-      <main className="relative z-10 w-full max-w-md bg-[#111827] border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl flex flex-col items-center gap-6">
-        <div className="flex flex-col items-center text-center gap-3">
-          <div className="w-20 h-20 rounded-2xl bg-[#070B14] border border-slate-800 p-2 flex items-center justify-center shadow-lg">
-            <img
-              src={miximageLogo}
-              alt="MixImage Studio"
-              className="w-full h-full object-contain"
-            />
+      <main className="relative z-10 w-full max-w-md metal-panel-3d rounded-[28px] p-6 sm:p-8 flex flex-col items-center gap-6">
+        <div className="flex flex-col items-center text-center gap-3.5">
+          <div className="w-36 h-24 rounded-2xl metal-well-3d p-1.5 flex items-center justify-center">
+            <div className="w-full h-full rounded-xl bg-white/95 border border-slate-300/80 shadow-inner flex items-center justify-center p-1.5 overflow-hidden">
+              <img
+                src={STUDIO_LOGO_URL}
+                alt="MixImage Studio Logo"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            </div>
           </div>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-50">
+            <h1 className="text-xl font-bold tracking-tight text-engraved">
               เข้าสู่ระบบ MixImage Studio
             </h1>
-            <p className="text-xs sm:text-sm text-slate-400 mt-1">
+            <p className="text-xs sm:text-sm text-engraved-sub mt-1">
               กรุณากรอกรหัส PIN 6 หลักด้วยตนเองเพื่อเข้าใช้งานสตูดิโอ
             </p>
           </div>
@@ -67,13 +70,13 @@ export const PinLoginGate: React.FC<PinLoginGateProps> = ({ onAuthenticated }) =
           <div className="flex flex-col gap-2">
             <label
               htmlFor="pin-login-input"
-              className="text-xs font-medium text-slate-300 flex items-center gap-1.5"
+              className="text-xs font-semibold text-engraved flex items-center gap-1.5"
             >
-              <Lock className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+              <Lock className="w-3.5 h-3.5 text-slate-900" aria-hidden="true" />
               <span>รหัส PIN 6 หลัก</span>
             </label>
 
-            {/* 6 visual masked dot indicators */}
+            {/* 6 visual masked dot indicators carved into matte silver */}
             <div
               aria-hidden="true"
               onClick={() => inputRef.current?.focus()}
@@ -85,17 +88,19 @@ export const PinLoginGate: React.FC<PinLoginGateProps> = ({ onAuthenticated }) =
                 return (
                   <div
                     key={idx}
-                    className={`h-11 rounded-lg border flex items-center justify-center transition-colors ${
+                    className={`h-11 rounded-xl flex items-center justify-center transition-all ${
                       filled
-                        ? 'border-sky-400 bg-sky-500/15'
+                        ? 'metal-well-3d border-slate-800/80 bg-slate-400/30'
                         : activeSlot
-                          ? 'border-slate-600 bg-[#090D16]'
-                          : 'border-slate-800 bg-[#090D16]'
+                          ? 'metal-well-3d border-slate-700/70'
+                          : 'metal-well-3d'
                     }`}
                   >
                     <span
                       className={`w-2.5 h-2.5 rounded-full transition-all ${
-                        filled ? 'bg-sky-300 scale-100' : 'bg-slate-700 scale-75'
+                        filled
+                          ? 'bg-slate-950 scale-100 shadow-[0_1px_0_rgba(255,255,255,0.6)]'
+                          : 'bg-slate-600/40 scale-75'
                       }`}
                     />
                   </div>
@@ -116,14 +121,14 @@ export const PinLoginGate: React.FC<PinLoginGateProps> = ({ onAuthenticated }) =
               placeholder="กรอกรหัส PIN 6 หลัก"
               value={pin}
               onChange={(e) => handlePinChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-700 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/30 text-center font-mono text-base tracking-[0.4em] text-slate-100 placeholder:tracking-normal placeholder:text-xs placeholder:text-slate-500"
+              className="w-full px-3.5 py-2.5 rounded-xl metal-well-3d focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/25 text-center font-mono text-base font-semibold tracking-[0.4em] text-[#0D1117] placeholder:tracking-normal placeholder:text-xs placeholder:font-normal placeholder:text-slate-600"
             />
           </div>
 
           {errorMsg && (
             <p
               role="alert"
-              className="text-xs text-rose-400 bg-rose-950/30 border border-rose-900/60 rounded-lg px-3 py-2 text-center"
+              className="text-xs font-medium text-rose-900 bg-rose-200/70 border border-rose-500/60 rounded-xl px-3 py-2 text-center shadow-inner"
             >
               {errorMsg}
             </p>
@@ -131,7 +136,7 @@ export const PinLoginGate: React.FC<PinLoginGateProps> = ({ onAuthenticated }) =
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-active text-sm font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
           >
             <ShieldCheck className="w-4 h-4" aria-hidden="true" />
             <span>เข้าสู่ระบบ</span>

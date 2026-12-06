@@ -14,14 +14,17 @@ import {
   COLOR_THEMES,
   SUPPORTED_AUDIO_EXTENSIONS,
   SUPPORTED_IMAGE_EXTENSIONS,
+  SUPPORTED_VIDEO_EXTENSIONS,
   WAVEFORM_STYLES,
   clampWaveformLayout,
   formatTime,
   getDefaultWaveformLayout,
   getThemeColorMix,
   hexToRgb,
+  resolveAudioTrimRange,
   rgbToHex,
 } from './presets';
+import { mapTimelineToVideoTime } from './videoLoop';
 import { renderStudioFrame } from './renderer';
 import {
   generateCloudRenderYaml,
@@ -366,4 +369,50 @@ test('duration resolution defaults to full song length and supports manual adjus
 
   const overflowDuration = 999.0;
   assert.equal(Math.max(0.5, Math.min(overflowDuration, songDuration)), 215.5);
+
+  const trimmedDefault = resolveAudioTrimRange(215.5, 30, null);
+  assert.equal(trimmedDefault.startTime, 30);
+  assert.equal(trimmedDefault.maxAvailableDuration, 185.5);
+  assert.equal(trimmedDefault.effectiveDuration, 185.5);
+
+  const trimmedOverflow = resolveAudioTrimRange(16, 12, 15);
+  assert.equal(trimmedOverflow.startTime, 12);
+  assert.equal(trimmedOverflow.maxAvailableDuration, 4);
+  assert.equal(trimmedOverflow.effectiveDuration, 4);
+
+  const clampedStart = resolveAudioTrimRange(16, 99, null);
+  assert.equal(clampedStart.startTime, 15);
+  assert.equal(clampedStart.maxAvailableDuration, 1);
+});
+
+test('mapTimelineToVideoTime handles repeat and ping-pong loops anchored to audio timeline', () => {
+  assert.ok(SUPPORTED_VIDEO_EXTENSIONS.includes('.mp4'));
+  assert.ok(SUPPORTED_VIDEO_EXTENSIONS.includes('.mov'));
+
+  // Repeat mode: 10s video over 25s song
+  const rep0 = mapTimelineToVideoTime(0, 10, 'repeat', 1.0);
+  assert.equal(rep0.videoTime, 0);
+  assert.equal(rep0.isReverse, false);
+
+  const rep12 = mapTimelineToVideoTime(12.5, 10, 'repeat', 1.0);
+  assert.ok(Math.abs(rep12.videoTime - 2.5) < 0.001);
+  assert.equal(rep12.isReverse, false);
+
+  // Ping-Pong mode: 0 -> 10 -> 0 -> 10
+  const ppForward = mapTimelineToVideoTime(4, 10, 'pingpong', 1.0);
+  assert.ok(Math.abs(ppForward.videoTime - 4) < 0.001);
+  assert.equal(ppForward.isReverse, false);
+
+  const ppReverse = mapTimelineToVideoTime(13, 10, 'pingpong', 1.0);
+  assert.ok(Math.abs(ppReverse.videoTime - 7) < 0.001);
+  assert.equal(ppReverse.isReverse, true);
+
+  const ppSecondCycle = mapTimelineToVideoTime(22, 10, 'pingpong', 1.0);
+  assert.ok(Math.abs(ppSecondCycle.videoTime - 2) < 0.001);
+  assert.equal(ppSecondCycle.isReverse, false);
+
+  // Speed multiplier 2x: at t=3s -> 6s videoTime
+  const ppFast = mapTimelineToVideoTime(3, 10, 'pingpong', 2.0);
+  assert.ok(Math.abs(ppFast.videoTime - 6) < 0.001);
+  assert.equal(ppFast.isReverse, false);
 });

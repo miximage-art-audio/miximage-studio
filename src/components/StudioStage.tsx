@@ -175,18 +175,18 @@ export const StudioStage: React.FC<StudioStageProps> = ({
   return (
     <section
       aria-label="พื้นที่แสดงผลวิดีโอสด"
-      className="flex flex-col gap-2.5 lg:gap-3 bg-[#111827] border border-slate-800 rounded-xl p-3 sm:p-4 lg:h-full min-h-0"
+      className="flex flex-col gap-2.5 lg:gap-3 metal-panel-3d rounded-[24px] p-3.5 sm:p-4 lg:h-full min-h-0"
     >
       {/* Stage Top Metadata Strip (unboxed text with typographic separators) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/80 pb-2 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-engraved-sub border-b border-slate-500/35 pb-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-slate-100 font-semibold">{ratioSpec.label}</span>
+          <span className="text-engraved font-bold">{ratioSpec.label}</span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-slate-300">
+          <span className="font-mono tabular-nums font-semibold text-engraved">
             {ratioSpec.width} × {ratioSpec.height} px
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">{fps} FPS</span>
+          <span className="font-mono tabular-nums font-medium">{fps} FPS</span>
           <span aria-hidden="true">·</span>
           <span>
             โหมด{' '}
@@ -199,24 +199,24 @@ export const StudioStage: React.FC<StudioStageProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <span>{themeSpec.label}</span>
+          <span className="font-medium">{themeSpec.label}</span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-slate-300">
+          <span className="font-mono tabular-nums font-medium text-engraved">
             ตำแหน่ง {Math.round(waveformLayout.posX * 100)}%, {Math.round(waveformLayout.posY * 100)}%
           </span>
           <span aria-hidden="true">·</span>
-          <span className="truncate max-w-[160px]" title={audioName}>
+          <span className="truncate max-w-[160px] font-medium" title={audioName}>
             {audioName}
           </span>
         </div>
       </div>
 
-      {/* Main Canvas Stage Container */}
-      <div className="relative w-full rounded-lg bg-[#070A12] border border-slate-800/90 flex flex-col items-center justify-center p-2.5 sm:p-3 min-h-[250px] lg:min-h-0 lg:flex-1 gap-1.5 overflow-hidden">
+      {/* Main Canvas Stage Container (Recessed Matte Silver Well + Precision Anodized Screen Frame) */}
+      <div className="relative w-full rounded-2xl metal-well-3d flex flex-col items-center justify-center p-2.5 sm:p-3 min-h-[250px] lg:min-h-0 lg:flex-1 gap-1.5 overflow-hidden">
         {isAnalyzing && (
-          <div className="absolute inset-0 z-10 bg-[#070A12]/85 backdrop-blur-xs flex flex-col items-center justify-center gap-2 rounded-lg">
-            <div className="w-7 h-7 rounded-full border-2 border-sky-400 border-t-transparent animate-spin" />
-            <p className="text-sm text-slate-200 font-medium">
+          <div className="absolute inset-0 z-10 bg-[#CBD2DB]/90 backdrop-blur-xs flex flex-col items-center justify-center gap-2 rounded-2xl">
+            <div className="w-7 h-7 rounded-full border-2 border-slate-900 border-t-transparent animate-spin" />
+            <p className="text-sm text-engraved font-semibold">
               กำลังวิเคราะห์ย่านเบส 20–150 Hz และสเปกตรัม 64 ย่าน...
             </p>
           </div>
@@ -227,7 +227,7 @@ export const StudioStage: React.FC<StudioStageProps> = ({
           className="w-full flex-1 min-h-[210px] lg:min-h-0 flex items-center justify-center overflow-hidden"
         >
           <div
-            className="relative flex items-center justify-center overflow-hidden rounded-md shadow-2xl border border-slate-800/70 bg-black"
+            className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-[0_14px_30px_-8px_rgba(15,23,42,0.55)] border-2 border-[#232934] bg-black"
             style={fittedBoxStyle}
           >
             <canvas
@@ -255,24 +255,24 @@ export const StudioStage: React.FC<StudioStageProps> = ({
         </div>
 
         {showWaveform === false ? (
-          <div className="text-[11px] text-amber-300/90 bg-amber-950/20 border border-amber-900/30 rounded px-2.5 py-1 shrink-0 flex items-center justify-between gap-2">
+          <div className="text-[11px] font-medium text-amber-950 bg-amber-200/80 border border-amber-700/45 rounded-lg px-2.5 py-1 shrink-0 flex items-center justify-between gap-2">
             <span>✕ ปิดคลื่นเสียงอยู่ (เน้นเฉพาะภาพพื้นหลัง)</span>
-            <span className="font-mono text-slate-400">
+            <span className="font-mono text-slate-900">
               กระตุกตามเบส: {bassIntensity > 0 ? `${bassIntensity.toFixed(1)}x` : 'ปิดสั่น'}
             </span>
           </div>
         ) : (
-          <p className="text-[11px] text-slate-500 shrink-0">
+          <p className="text-[11px] text-engraved-sub font-medium shrink-0">
             ลากเมาส์หรือนิ้วบนภาพพรีวิวเพื่อย้ายตำแหน่งคลื่นเสียงได้ทันที · ขนาด{' '}
-            <span className="font-mono tabular-nums text-slate-400">
+            <span className="font-mono tabular-nums font-semibold text-engraved">
               {waveformLayout.scale.toFixed(2)}x
             </span>{' '}
             · โปร่งใส{' '}
-            <span className="font-mono tabular-nums text-slate-400">
+            <span className="font-mono tabular-nums font-semibold text-engraved">
               {Math.round(waveformLayout.opacity * 100)}%
             </span>{' '}
             · กระตุกเบส:{' '}
-            <span className="font-mono tabular-nums text-slate-400">
+            <span className="font-mono tabular-nums font-semibold text-engraved">
               {bassIntensity > 0 ? `${bassIntensity.toFixed(1)}x` : 'ปิดสั่น'}
             </span>
           </p>
@@ -282,7 +282,7 @@ export const StudioStage: React.FC<StudioStageProps> = ({
       {/* Transport & Real-Time DSP Telemetry Strip */}
       <div className="flex flex-col gap-2 pt-0.5 shrink-0">
         <div className="flex items-center gap-3">
-          <span className="font-mono text-xs tabular-nums text-slate-300 w-11 shrink-0">
+          <span className="font-mono text-xs font-semibold tabular-nums text-engraved w-11 shrink-0">
             {formatTime(currentTime)}
           </span>
           <label htmlFor="timeline-scrubber" className="sr-only">
@@ -296,9 +296,9 @@ export const StudioStage: React.FC<StudioStageProps> = ({
             step={0.05}
             value={Math.min(currentTime, duration)}
             onChange={(e) => onSeek(parseFloat(e.target.value))}
-            className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            className="w-full h-2 bg-slate-400/70 rounded-full appearance-none cursor-pointer accent-slate-900 shadow-inner focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
           />
-          <span className="font-mono text-xs tabular-nums text-slate-400 w-11 text-right shrink-0">
+          <span className="font-mono text-xs font-medium tabular-nums text-engraved-sub w-11 text-right shrink-0">
             {formatTime(duration)}
           </span>
         </div>
@@ -310,7 +310,7 @@ export const StudioStage: React.FC<StudioStageProps> = ({
               onClick={onTogglePlay}
               disabled={isAnalyzing || duration <= 0}
               aria-label={isPlaying ? 'หยุดเล่นชั่วคราว' : 'เล่นพรีวิว'}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-100 hover:bg-white disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl metal-btn-active disabled:opacity-45 disabled:cursor-not-allowed text-sm font-semibold whitespace-nowrap shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
             >
               {isPlaying ? (
                 <>
@@ -330,7 +330,7 @@ export const StudioStage: React.FC<StudioStageProps> = ({
               onClick={onRestart}
               disabled={isAnalyzing || duration <= 0}
               aria-label="เริ่มเล่นใหม่จากวินาทีที่ 0"
-              className="p-2.5 rounded-lg border border-slate-700 hover:border-slate-600 hover:bg-slate-800 text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="p-2.5 rounded-xl metal-btn-3d disabled:opacity-45 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -339,40 +339,40 @@ export const StudioStage: React.FC<StudioStageProps> = ({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted ? 'เปิดเสียง' : 'ปิดเสียง'}
-              className="p-2.5 rounded-lg border border-slate-700 hover:border-slate-600 hover:bg-slate-800 text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="p-2.5 rounded-xl metal-btn-3d transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
             >
               {isMuted ? (
-                <VolumeX className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                <VolumeX className="w-4 h-4 text-amber-800" aria-hidden="true" />
               ) : (
                 <Volume2 className="w-4 h-4" aria-hidden="true" />
               )}
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-engraved-sub">
             <div className="flex items-center gap-2">
-              <span>แรงเบส 20–150Hz:</span>
-              <div className="w-20 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <span className="font-medium">แรงเบส 20–150Hz:</span>
+              <div className="w-20 h-2 metal-well-3d rounded-full overflow-hidden p-[1px]">
                 <div
-                  className="h-full bg-sky-400 transition-transform duration-75 origin-left"
+                  className="h-full bg-slate-900 rounded-full transition-transform duration-75 origin-left"
                   style={{ transform: `scaleX(${Math.min(1, currentBassVal)})` }}
                 />
               </div>
               <span
                 data-testid="bass-energy-readout"
-                className="font-mono tabular-nums text-slate-200 w-10 text-right"
+                className="font-mono tabular-nums font-bold text-engraved w-10 text-right"
               >
                 {Math.round(currentBassVal * 100)}%
               </span>
             </div>
 
-            <div className="hidden sm:flex items-center gap-2 font-mono tabular-nums text-slate-300">
+            <div className="hidden sm:flex items-center gap-2 font-mono tabular-nums text-engraved-sub font-medium">
               <span>Zoom {zoomFactor.toFixed(2)}x</span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className={isShakeActive ? 'text-amber-300' : 'text-slate-400'}>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span className={isShakeActive ? 'text-amber-900 font-bold' : 'text-engraved-sub'}>
                 {isShakeActive ? 'Shake พีค' : 'Shake ปกติ'}
               </span>
-              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span aria-hidden="true" className="text-slate-500">·</span>
               <span>{totalFrames} เฟรม ({peakBassFrames} พีค)</span>
             </div>
           </div>

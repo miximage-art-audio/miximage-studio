@@ -41,6 +41,9 @@ export type ColorThemeKey =
 
 export type FitMode = 'cover' | 'blur_pad' | 'center';
 export type FpsOption = 30 | 60;
+export type MediaInputType = 'image' | 'video';
+export type VideoLoopMode = 'repeat' | 'pingpong';
+export type VideoAudioMode = 'mute' | 'extract';
 
 export interface WaveformLayoutConfig {
   posX: number; // normalized 0.10 .. 0.90 (0.50 = center)
@@ -500,6 +503,35 @@ export function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+export function resolveAudioTrimRange(
+  songDuration: number,
+  startTime: number,
+  customDuration: number | null
+): {
+  maxStartTime: number;
+  startTime: number;
+  maxAvailableDuration: number;
+  effectiveDuration: number;
+} {
+  const safeSongDuration = Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 16;
+  const maxStartTime = Math.max(0, safeSongDuration - 1);
+  const clampedStartTime = Number.isFinite(startTime)
+    ? Math.max(0, Math.min(startTime, maxStartTime))
+    : 0;
+  const maxAvailableDuration = Math.max(0.5, safeSongDuration - clampedStartTime);
+  const effectiveDuration =
+    customDuration !== null && Number.isFinite(customDuration) && customDuration > 0
+      ? Math.max(0.5, Math.min(customDuration, maxAvailableDuration))
+      : maxAvailableDuration;
+
+  return {
+    maxStartTime,
+    startTime: clampedStartTime,
+    maxAvailableDuration,
+    effectiveDuration,
+  };
+}
+
 export const SUPPORTED_AUDIO_EXTENSIONS = [
   '.mp3',
   '.wav',
@@ -518,6 +550,19 @@ export const SUPPORTED_IMAGE_EXTENSIONS = [
   '.png',
   '.webp',
   '.bmp',
+];
+
+export const SUPPORTED_VIDEO_EXTENSIONS = [
+  '.mp4',
+  '.webm',
+  '.mov',
+  '.m4v',
+  '.mkv',
+];
+
+export const SUPPORTED_VISUAL_MEDIA_EXTENSIONS = [
+  ...SUPPORTED_IMAGE_EXTENSIONS,
+  ...SUPPORTED_VIDEO_EXTENSIONS,
 ];
 
 export interface DemoArtwork {

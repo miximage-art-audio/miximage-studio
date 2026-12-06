@@ -1,6 +1,6 @@
 import React from 'react';
 import { Film } from 'lucide-react';
-import miximageLogo from '../assets/images/miximage_logo.png';
+import { STUDIO_LOGO_URL } from '../engine/demoArtworks';
 
 export type WorkspaceTab = 'studio' | 'code' | 'architecture' | 'guide';
 
@@ -27,20 +27,23 @@ export const TopBar: React.FC<TopBarProps> = ({
   canRender,
 }) => {
   return (
-    <header className="border-b border-slate-800/90 bg-[#0B101B]/95 backdrop-blur-sm sticky top-0 z-30 shrink-0">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 md:h-12 flex items-center justify-between gap-8">
+    <header className="metal-topbar-3d sticky top-0 z-30 shrink-0">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 md:h-13 flex items-center justify-between gap-8">
         {/* Zone 1: Brand wordmark & Logo */}
         <button
           type="button"
           onClick={() => onSelectTab('studio')}
-          className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 hover:text-sky-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-md px-1"
+          className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-engraved whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 rounded-xl px-1.5 py-0.5"
         >
-          <img
-            src={miximageLogo}
-            alt="MixImage Studio Logo"
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-contain shrink-0 drop-shadow-[0_0_8px_rgba(56,189,248,0.4)]"
-          />
-          <span className="font-bold tracking-tight">MixImage Studio</span>
+          <span className="h-9 w-12 rounded-xl bg-white/95 border border-slate-400/70 shadow-[inset_0_1px_2px_rgba(15,23,42,0.16),0_1px_2px_rgba(255,255,255,0.8)] p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+            <img
+              src={STUDIO_LOGO_URL}
+              alt="MixImage Studio Logo"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </span>
+          <span className="font-bold tracking-tight text-engraved">MixImage Studio</span>
         </button>
 
         {/* Zone 2: Clean single-line text navigation links */}
@@ -56,10 +59,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                 type="button"
                 onClick={() => onSelectTab(item.key)}
                 aria-current={active ? 'page' : undefined}
-                className={`text-sm font-medium whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                className={`text-sm font-semibold whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
                   active
-                    ? 'border-sky-400 text-slate-50'
-                    : 'border-transparent text-slate-400 hover:text-slate-100 hover:border-slate-700'
+                    ? 'border-[#0D1117] text-engraved'
+                    : 'border-transparent text-engraved-sub hover:text-engraved hover:border-slate-500/70'
                 }`}
               >
                 {item.label}
@@ -74,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenRenderModal}
             disabled={!canRender || isRendering}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl metal-btn-active disabled:opacity-45 disabled:cursor-not-allowed text-sm font-semibold whitespace-nowrap shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
           >
             <Film className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{isRendering ? 'กำลังเรนเดอร์...' : 'เรนเดอร์ .MP4 / วิดีโอ'}</span>
@@ -85,7 +88,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Mobile compact single-line nav bar */}
       <nav
         aria-label="เมนูหลักบนมือถือ"
-        className="flex md:hidden items-center justify-between gap-1 px-3 pb-2 overflow-x-auto border-t border-slate-800/60 pt-1.5"
+        className="flex md:hidden items-center justify-between gap-1 px-3 pb-2 overflow-x-auto border-t border-slate-400/50 pt-1.5"
       >
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.key;
@@ -95,10 +98,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               type="button"
               onClick={() => onSelectTab(item.key)}
               aria-current={active ? 'page' : undefined}
-              className={`text-[11px] font-medium whitespace-nowrap shrink-0 px-2 py-1 rounded-md transition-colors ${
+              className={`text-[11px] font-semibold whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg transition-all ${
                 active
-                  ? 'bg-slate-800 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'metal-btn-active'
+                  : 'text-engraved-sub hover:text-engraved'
               }`}
             >
               {item.label}

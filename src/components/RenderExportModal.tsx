@@ -8,12 +8,27 @@ import {
   ColorThemeKey,
   FitMode,
   FpsOption,
+  MediaInputType,
+  VideoLoopMode,
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
   formatTime,
+  resolveAudioTrimRange,
 } from '../engine/presets';
-import { createRenderSurface, renderStudioFrame } from '../engine/renderer';
+import {
+  createRenderSurface,
+  renderStudioFrame,
+  updateRenderSurfaceBase,
+} from '../engine/renderer';
+import {
+  LoopBlobFrameSampler,
+  createLoopBlobFrameSampler,
+  extractVideoLoopFrames,
+  loadVideoElementFromUrl,
+  mapTimelineToVideoTime,
+  seekVideoToTime,
+} from '../engine/videoLoop';
 import {
   findSupportedRecordingFormat,
   RecordingFormat,
@@ -23,7 +38,13 @@ import {
 export interface RenderExportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  mediaType?: MediaInputType;
   imageEl: HTMLImageElement | null;
+  videoSrc?: string | null;
+  videoDuration?: number;
+  videoLoopMode?: VideoLoopMode;
+  videoSpeed?: number;
+  startTime?: number;
   renderDuration?: number;
   songDuration?: number;
   showWaveform?: boolean;
@@ -58,7 +79,13 @@ function getAudioContextConstructor(): typeof AudioContext | null {
 export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   isOpen,
   onClose,
+  mediaType = 'image',
   imageEl,
+  videoSrc = null,
+  videoDuration = 10,
+  videoLoopMode = 'repeat',
+  videoSpeed = 1.0,
+  startTime = 0,
   renderDuration,
   songDuration,
   showWaveform = true,
@@ -90,7 +117,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     typeof HTMLCanvasElement !== 'undefined' && 'captureStream' in HTMLCanvasElement.prototype;
   const canExport = webCodecsAvailable || (Boolean(supportedFallbackFormat) && captureStreamSupported);
 
-  const actualSongSec = useMemo(() => {
+  const fullSongSec = useMemo(() => {
     if (songDuration && songDuration > 0) return songDuration;
     if (cachedDsp?.durationSec && cachedDsp.durationSec > 0) return cachedDsp.durationSec;
     if (audioBuffer?.duration && audioBuffer.duration > 0) return audioBuffer.duration;
@@ -98,15 +125,22 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     return 16;
   }, [songDuration, cachedDsp?.durationSec, audioBuffer?.duration, audioSamples, audioSampleRate]);
 
+  const trimInfo = useMemo(
+    () => resolveAudioTrimRange(fullSongSec, startTime, renderDuration ?? null),
+    [fullSongSec, startTime, renderDuration]
+  );
+  const clampedStartTime = trimInfo.startTime;
+  const actualSongSec = trimInfo.maxAvailableDuration;
+
   const [selectedDuration, setSelectedDuration] = useState<number>(() => {
-    return renderDuration && renderDuration > 0 ? renderDuration : actualSongSec;
+    return trimInfo.effectiveDuration;
   });
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedDuration(renderDuration && renderDuration > 0 ? renderDuration : actualSongSec);
+      setSelectedDuration(trimInfo.effectiveDuration);
     }
-  }, [isOpen, renderDuration, actualSongSec]);
+  }, [isOpen, trimInfo.effectiveDuration]);
 
   if (!isOpen) return null;
 
@@ -136,7 +170,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   const renderWithMediaRecorderFallback = async (
     dsp: DspAnalysisResult,
     renderCanvas: HTMLCanvasElement,
-    drawFrameAt: (sec: number) => void,
+    drawFrameAt: (sec: number) => void | Promise<void>,
     durationSec: number,
     signal: AbortSignal
   ): Promise<{ blob: Blob; format: RecordingFormat }> => {
@@ -170,7 +204,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     let frameTimerId: number | null = null;
 
     try {
-      drawFrameAt(0);
+      await drawFrameAt(0);
       const canvasStream = renderCanvas.captureStream(fps);
       audioContext = new AudioContextConstructor();
       await audioContext.resume();
@@ -183,7 +217,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       const audioDestination = audioContext.createMediaStreamDestination();
       source = audioContext.createBufferSource();
       source.buffer = exportAudioBuffer;
-      source.loop = exportAudioBuffer.duration < durationSec;
+      source.loop = exportAudioBuffer.duration - clampedStartTime < durationSec;
       source.connect(audioDestination);
 
       recordingStream = new MediaStream([
@@ -256,7 +290,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
           recorder.onstart = () => {
             const startedAtPerf = performance.now();
             const startedAtCtx = audioContext!.currentTime;
-            source!.start(startedAtCtx, 0, durationSec);
+            source!.start(startedAtCtx, clampedStartTime, durationSec);
             setStatusText(
               `กำลังบันทึก Real-Time Fallback ${outW}×${outH} px (${formatTime(durationSec)})...`
             );
@@ -270,7 +304,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   ? Math.max(0, audioElapsed)
                   : wallElapsed;
 
-              drawFrameAt(Math.min(elapsed, dsp.durationSec));
+              drawFrameAt(Math.min(elapsed, durationSec));
               setProgressPct(Math.min(99, Math.floor((elapsed / durationSec) * 100)));
 
               if (elapsed >= durationSec) {
@@ -311,8 +345,9 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleStartRender = async () => {
-    if (!imageEl || !audioSamples) {
-      setErrorMsg('กรุณาเลือกรูปภาพและไฟล์เสียงก่อนเริ่มเรนเดอร์');
+    const hasVisualMedia = mediaType === 'video' ? Boolean(videoSrc) : Boolean(imageEl);
+    if (!hasVisualMedia || !audioSamples) {
+      setErrorMsg('กรุณาเลือกรูปภาพหรือวิดีโอ และไฟล์เสียงก่อนเริ่มเรนเดอร์');
       setStatus('error');
       return;
     }
@@ -326,6 +361,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    let loopSampler: LoopBlobFrameSampler | null = null;
+    let exportVideoEl: HTMLVideoElement | null = null;
+    let extractedBlobs: Blob[] | null = null;
 
     try {
       if (videoUrl) {
@@ -347,7 +386,41 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
         throw new Error('ไฟล์เสียงไม่มีความยาวที่ใช้เรนเดอร์ได้');
       }
 
-      const surface = createRenderSurface(imageEl, outW, outH, fitMode);
+      let surface;
+      let activeVideoDur = Math.max(0.1, videoDuration);
+
+      if (mediaType === 'video' && videoSrc) {
+        const blank = document.createElement('canvas');
+        blank.width = outW;
+        blank.height = outH;
+        surface = createRenderSurface(blank, outW, outH, fitMode);
+
+        if (activeVideoDur <= 30) {
+          setStatusText('กำลังเตรียมเฟรมวิดีโอลูปบนเครื่อง (0%)...');
+          const cache = await extractVideoLoopFrames({
+            videoUrl: videoSrc,
+            fps,
+            maxDim: Math.max(outW, outH),
+            quality: 0.92,
+            signal: controller.signal,
+            onProgress: (pct) => {
+              setProgressPct(Math.round(pct * 0.15));
+              setStatusText(`กำลังเตรียมเฟรมวิดีโอลูปบนเครื่อง (${pct}%)...`);
+            },
+          });
+          activeVideoDur = cache.duration;
+          extractedBlobs = cache.blobs;
+          loopSampler = createLoopBlobFrameSampler(cache);
+        } else {
+          setStatusText('กำลังโหลดวิดีโอต้นฉบับสำหรับเรนเดอร์ทีละเฟรม...');
+          const loaded = await loadVideoElementFromUrl(videoSrc);
+          exportVideoEl = loaded.video;
+          activeVideoDur = loaded.duration;
+        }
+      } else {
+        surface = createRenderSurface(imageEl!, outW, outH, fitMode);
+      }
+
       const renderCanvas = document.createElement('canvas');
       renderCanvas.width = outW;
       renderCanvas.height = outH;
@@ -355,8 +428,32 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       if (!renderCtx) throw new Error('สร้าง Canvas สำหรับเรนเดอร์ไม่สำเร็จ');
 
       const specCol = new Float32Array(64);
-      const drawFrameAt = (sec: number) => {
-        const audioSec = sec % (dsp.durationSec || 16);
+      const drawFrameAt = async (sec: number) => {
+        if (mediaType === 'video') {
+          const { videoTime } = mapTimelineToVideoTime(
+            sec,
+            activeVideoDur,
+            videoLoopMode,
+            videoSpeed
+          );
+          if (loopSampler) {
+            const bitmap = await loopSampler.getBitmapAtVideoTime(videoTime);
+            updateRenderSurfaceBase(surface, bitmap, bitmap.width, bitmap.height, fitMode);
+          } else if (exportVideoEl) {
+            await seekVideoToTime(exportVideoEl, videoTime);
+            updateRenderSurfaceBase(
+              surface,
+              exportVideoEl,
+              exportVideoEl.videoWidth || outW,
+              exportVideoEl.videoHeight || outH,
+              fitMode
+            );
+          }
+        }
+
+        const songPos = clampedStartTime + sec;
+        const audioSec =
+          songPos <= dsp.durationSec ? songPos : songPos % (dsp.durationSec || 16);
         const { bassVal, onsetFlux, exactFrame } = sampleDspAtTime(dsp, audioSec, specCol);
         renderStudioFrame(
           renderCtx,
@@ -378,12 +475,16 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       let outputBlob: Blob;
       let outputFormat: RecordingFormat;
 
+      const progressOffset = loopSampler ? 15 : 0;
+      const progressScale = (100 - progressOffset) / 100;
+
       try {
         outputBlob = await exportVideoWithWebCodecs({
           width: outW,
           height: outH,
           fps,
           videoBitrate,
+          startTimeSec: clampedStartTime,
           durationSec,
           audioSamples,
           audioBuffer,
@@ -392,7 +493,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
           drawFrameAt,
           signal: controller.signal,
           onProgress: (pct, curFrame, totFrames) => {
-            setProgressPct(pct);
+            setProgressPct(Math.min(100, Math.round(progressOffset + pct * progressScale)));
             setStatusText(
               `กำลังเรนเดอร์ .MP4 เฟรมที่ ${curFrame.toLocaleString()} / ${totFrames.toLocaleString()} (${formatTime(durationSec)})`
             );
@@ -442,6 +543,15 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
         setErrorMsg(err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างเรนเดอร์');
       }
     } finally {
+      loopSampler?.dispose();
+      if (extractedBlobs) {
+        extractedBlobs.length = 0;
+      }
+      if (exportVideoEl) {
+        exportVideoEl.pause();
+        exportVideoEl.removeAttribute('src');
+        exportVideoEl.load();
+      }
       abortControllerRef.current = null;
     }
   };
@@ -450,22 +560,22 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"
     >
-      <div className="bg-[#0B0F19] border border-slate-800 rounded-xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+      <div className="metal-panel-3d rounded-[28px] max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-500/35">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
+            <div className="w-9 h-9 rounded-xl metal-well-3d flex items-center justify-center text-engraved">
               <Film className="w-4 h-4" aria-hidden="true" />
             </div>
             <div>
-              <h2 id="export-modal-title" className="text-sm font-semibold text-slate-100">
+              <h2 id="export-modal-title" className="text-sm font-bold text-engraved">
                 ส่งออกวิดีโอ {webCodecsAvailable ? '.MP4 (Offline Fast Render)' : supportedFallbackFormat ? `.${supportedFallbackFormat.extension.toUpperCase()}` : ''}
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-engraved-sub font-medium">
                 เรนเดอร์คลื่นเสียงเพลง ({formatTime(selectedDuration)})
               </p>
             </div>
@@ -475,7 +585,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             onClick={handleClose}
             disabled={isBusy}
             aria-label="ปิดหน้าต่างส่งออกวิดีโอ"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+            className="p-2 rounded-xl metal-btn-3d disabled:opacity-40 transition-all"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -483,17 +593,17 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
 
         <div className="p-5 flex flex-col gap-4 overflow-y-auto">
           <div
-            className={`p-3 rounded-lg border text-xs leading-relaxed ${
+            className={`p-3 rounded-xl text-xs leading-relaxed font-medium ${
               !canExport
-                ? 'bg-amber-950/20 border-amber-800/40 text-amber-300'
-                : 'bg-sky-950/20 border-sky-800/40 text-sky-300'
+                ? 'bg-amber-200/75 border border-amber-700/45 text-amber-950'
+                : 'metal-well-3d text-engraved'
             }`}
           >
             {!canExport
               ? 'เบราว์เซอร์นี้ไม่รองรับการสร้างไฟล์วิดีโอในหน้าเว็บ'
               : webCodecsAvailable
-                ? '⚡ ใช้เอนจิน WebCodecs H.264/MP4 เรนเดอร์ครบทุกเฟรมตรงเวลา 100% ไม่ตัดจบกลางเพลง และเร็วกว่าเวลาจริง'
-                : 'เบราว์เซอร์นี้ใช้โหมด MediaRecorder Fallback สำหรับสร้างวิดีโอในเครื่องโดยตรง'}
+                ? '⚡ ประมวลผลบนเครื่อง 100% ด้วย WebCodecs H.264/MP4 เรนเดอร์ทีละเฟรมตรงเวลา (ไม่ใช้วิธีอัดหน้าจอ) และยึดความยาวตามไฟล์เพลง'
+                : 'เบราว์เซอร์นี้ใช้โหมดสร้างวิดีโอในเครื่องโดยตรง (แนะนำใช้ Chrome/Edge เพื่อใช้ WebCodecs แบบเรนเดอร์ออฟไลน์)'}
           </div>
 
           {status === 'idle' && (
@@ -501,10 +611,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               {/* Duration selection section */}
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">
+                  <span className="text-xs font-bold text-engraved">
                     ความยาววิดีโอที่จะเรนเดอร์:
                   </span>
-                  <span className="font-mono text-emerald-300 font-semibold text-xs">
+                  <span className="font-mono text-engraved font-bold text-xs tabular-nums">
                     {formatTime(selectedDuration)} ({selectedDuration.toFixed(1)} วินาที)
                   </span>
                 </div>
@@ -514,10 +624,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedDuration(actualSongSec)}
-                    className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
+                    className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-all ${
                       Math.abs(selectedDuration - actualSongSec) < 0.2
-                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-300 hover:text-white'
+                        ? 'metal-btn-active'
+                        : 'metal-btn-3d'
                     }`}
                   >
                     🎵 เต็มเพลง ({formatTime(actualSongSec)})
@@ -527,10 +637,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedDuration(15)}
-                      className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
+                      className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-all ${
                         Math.abs(selectedDuration - 15) < 0.2
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          ? 'metal-btn-active'
+                          : 'metal-btn-3d'
                       }`}
                     >
                       15 วิ
@@ -541,10 +651,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedDuration(30)}
-                      className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
+                      className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-all ${
                         Math.abs(selectedDuration - 30) < 0.2
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          ? 'metal-btn-active'
+                          : 'metal-btn-3d'
                       }`}
                     >
                       30 วิ
@@ -555,10 +665,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedDuration(60)}
-                      className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
+                      className={`px-2.5 py-1 rounded-xl text-xs font-semibold transition-all ${
                         Math.abs(selectedDuration - 60) < 0.2
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          ? 'metal-btn-active'
+                          : 'metal-btn-3d'
                       }`}
                     >
                       60 วิ (1 นาที)
@@ -576,7 +686,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     step={0.5}
                     value={selectedDuration}
                     onChange={(e) => setSelectedDuration(parseFloat(e.target.value))}
-                    className="flex-1 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-400"
+                    className="flex-1 h-1.5 bg-slate-500/45 rounded-lg appearance-none cursor-pointer accent-slate-900"
                   />
                   <input
                     type="number"
@@ -591,14 +701,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                         setSelectedDuration(Math.max(1, Math.min(v, actualSongSec)));
                       }
                     }}
-                    className="w-16 px-1.5 py-0.5 rounded bg-[#0D1320] border border-slate-700 text-right font-mono text-emerald-300 text-xs focus:outline-none focus:border-emerald-400"
+                    className="w-16 px-1.5 py-0.5 rounded-lg metal-well-3d text-right font-mono font-bold text-engraved text-xs focus:outline-none focus:border-slate-900"
                   />
                 </div>
               </div>
 
               {/* Resolution selection */}
-              <div className="flex flex-col gap-2 pt-2 border-t border-slate-800/80">
-                <span className="text-xs font-medium text-slate-300">
+              <div className="flex flex-col gap-2 pt-2 border-t border-slate-500/35">
+                <span className="text-xs font-bold text-engraved">
                   เลือกความละเอียดในการส่งออก
                 </span>
                 <div className="grid grid-cols-2 gap-2.5">
@@ -606,14 +716,16 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     type="button"
                     onClick={() => setResolutionScale('1080p')}
                     aria-pressed={resolutionScale === '1080p'}
-                    className={`px-3 py-2.5 rounded-lg border text-left transition-colors ${
-                      resolutionScale === '1080p'
-                        ? 'border-sky-400 bg-sky-500/15 text-slate-50'
-                        : 'border-slate-800 bg-[#0D1320] text-slate-300 hover:border-slate-600'
+                    className={`px-3 py-2.5 rounded-2xl text-left transition-all ${
+                      resolutionScale === '1080p' ? 'metal-btn-active' : 'metal-btn-3d'
                     }`}
                   >
-                    <div className="text-xs font-semibold">1080p Full HD (ต้นฉบับ)</div>
-                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    <div className="text-xs font-bold">1080p Full HD (ต้นฉบับ)</div>
+                    <div
+                      className={`text-[11px] font-mono mt-0.5 ${
+                        resolutionScale === '1080p' ? 'text-slate-300' : 'text-engraved-sub'
+                      }`}
+                    >
                       {baseSpec.width} × {baseSpec.height} px
                     </div>
                   </button>
@@ -621,14 +733,16 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     type="button"
                     onClick={() => setResolutionScale('720p')}
                     aria-pressed={resolutionScale === '720p'}
-                    className={`px-3 py-2.5 rounded-lg border text-left transition-colors ${
-                      resolutionScale === '720p'
-                        ? 'border-sky-400 bg-sky-500/15 text-slate-50'
-                        : 'border-slate-800 bg-[#0D1320] text-slate-300 hover:border-slate-600'
+                    className={`px-3 py-2.5 rounded-2xl text-left transition-all ${
+                      resolutionScale === '720p' ? 'metal-btn-active' : 'metal-btn-3d'
                     }`}
                   >
-                    <div className="text-xs font-semibold">720p Fast Render</div>
-                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                    <div className="text-xs font-bold">720p Fast Render</div>
+                    <div
+                      className={`text-[11px] font-mono mt-0.5 ${
+                        resolutionScale === '720p' ? 'text-slate-300' : 'text-engraved-sub'
+                      }`}
+                    >
                       เรนเดอร์เร็วขึ้น 2 เท่า
                     </div>
                   </button>
@@ -637,13 +751,19 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             </div>
           )}
 
-          <div className="bg-[#090D16] border border-slate-800 rounded-lg p-3.5 text-xs text-slate-300 flex flex-wrap gap-x-4 gap-y-1.5 font-mono tabular-nums">
-            <span>สื่อ: ภาพนิ่ง</span>
+          <div className="metal-well-3d rounded-2xl p-3.5 text-xs text-engraved font-medium flex flex-wrap gap-x-4 gap-y-1.5 font-mono tabular-nums">
+            <span>
+              สื่อ:{' '}
+              {mediaType === 'video'
+                ? `วิดีโอลูป (${videoLoopMode === 'pingpong' ? 'ไป-กลับ' : 'วนซ้ำ'} ${videoSpeed.toFixed(2).replace(/\.00$/, '')}x)`
+                : 'ภาพนิ่ง'}
+            </span>
             <span>อัตราส่วน: {ratio}</span>
             <span>จัดวาง: {fitMode}</span>
             <span>ขนาด: {outW}×{outH} px</span>
             <span>FPS: {fps}</span>
             <span>คลื่น: {showWaveform ? style : 'ไม่ใส่ (ปิด)'}</span>
+            <span>เริ่ม: {formatTime(clampedStartTime)}</span>
             <span>ความยาว: {formatTime(selectedDuration)}</span>
             <span>เบส: {bassIntensity > 0 ? `${bassIntensity.toFixed(1)}x` : 'ไม่ใส่ (ปิดสั่น)'}</span>
           </div>
@@ -651,12 +771,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
           {(isBusy || status === 'done') && (
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs gap-2">
-                <span className="text-slate-200 truncate">{statusText}</span>
-                <span className="font-mono tabular-nums text-sky-300 shrink-0">{progressPct}%</span>
+                <span className="text-engraved font-semibold truncate">{statusText}</span>
+                <span className="font-mono tabular-nums font-bold text-engraved shrink-0">
+                  {progressPct}%
+                </span>
               </div>
-              <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div className="w-full h-2.5 metal-well-3d rounded-full overflow-hidden p-[1px]">
                 <div
-                  className="h-full bg-sky-400 transition-all duration-150"
+                  className="h-full bg-slate-900 rounded-full transition-all duration-150"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -668,12 +790,12 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               <video
                 src={videoUrl}
                 controls
-                className="w-full max-h-[260px] rounded-lg border border-slate-800 bg-black"
+                className="w-full max-h-[260px] rounded-2xl border-2 border-[#232934] bg-black shadow-lg"
               />
               <a
                 href={videoUrl}
                 download={`miximage_${ratio.replace(':', 'x')}_${showWaveform ? style : 'no_wave'}_${fps}fps.${videoFormat.extension}`}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-semibold transition-colors"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-active text-sm font-semibold transition-all"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
                 <span>ดาวน์โหลดไฟล์ .{videoFormat.extension.toUpperCase()}</span>
@@ -684,14 +806,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
           {status === 'error' && errorMsg && (
             <p
               role="alert"
-              className="text-xs text-rose-400 bg-rose-950/30 border border-rose-900/60 rounded-lg p-3"
+              className="text-xs font-medium text-rose-900 bg-rose-200/70 border border-rose-500/60 rounded-xl p-3"
             >
               {errorMsg}
             </p>
           )}
 
-          <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-800">
-            <span className="text-[11px] text-slate-500">
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-500/35">
+            <span className="text-[11px] text-engraved-sub font-medium">
               {webCodecsAvailable
                 ? '💡 เรนเดอร์ตรงทุกเฟรมด้วย H.264 + AAC'
                 : '💡 แนะนำเปิดหน้านี้ทิ้งไว้ขณะเรนเดอร์'}
@@ -701,7 +823,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 <button
                   type="button"
                   onClick={handleCancelRender}
-                  className="px-4 py-2 rounded-lg border border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-300 transition-colors"
+                  className="px-4 py-2 rounded-xl border border-rose-700/60 bg-rose-200/80 hover:bg-rose-300/80 text-xs font-bold text-rose-950 transition-colors"
                 >
                   ยกเลิก
                 </button>
@@ -709,7 +831,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 <button
                   type="button"
                   onClick={handleClose}
-                  className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 transition-colors"
+                  className="px-4 py-2 rounded-xl metal-btn-3d text-xs font-semibold transition-all"
                 >
                   ปิด
                 </button>
@@ -719,7 +841,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   type="button"
                   onClick={handleStartRender}
                   disabled={!canExport}
-                  className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="px-4 py-2 rounded-xl metal-btn-active text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   เริ่มเรนเดอร์วิดีโอ ({formatTime(selectedDuration)})
                 </button>

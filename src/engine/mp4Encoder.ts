@@ -5,12 +5,13 @@ export interface OfflineMp4Config {
   height: number;
   fps: number;
   videoBitrate: number;
+  startTimeSec?: number;
   durationSec: number;
   audioSamples: Float32Array;
   audioBuffer: AudioBuffer | null;
   audioSampleRate: number;
   renderCanvas: HTMLCanvasElement;
-  drawFrameAt: (sec: number) => void;
+  drawFrameAt: (sec: number) => void | Promise<void>;
   onProgress: (pct: number, currentFrame: number, totalFrames: number) => void;
   signal?: AbortSignal;
 }
@@ -196,6 +197,7 @@ export async function exportVideoWithWebCodecs(
     height,
     fps,
     videoBitrate,
+    startTimeSec = 0,
     durationSec,
     audioSamples,
     audioBuffer,
@@ -283,6 +285,7 @@ export async function exportVideoWithWebCodecs(
       codecs.audioChannels
     );
     const srcLen = channelData[0].length;
+    const startSampleOffset = Math.max(0, Math.round(startTimeSec * codecs.audioSampleRate));
     const totalAudioFrames = Math.max(1, Math.round(durationSec * codecs.audioSampleRate));
     const chunkFrames = 4096;
 
@@ -296,7 +299,7 @@ export async function exportVideoWithWebCodecs(
         const chSrc = channelData[ch];
         const dstStart = ch * count;
         for (let i = 0; i < count; i++) {
-          planarBuffer[dstStart + i] = chSrc[(offset + i) % srcLen];
+          planarBuffer[dstStart + i] = chSrc[(startSampleOffset + offset + i) % srcLen];
         }
       }
 
@@ -329,7 +332,7 @@ export async function exportVideoWithWebCodecs(
       if (encoderFailure) throw encoderFailure;
 
       const sec = f / fps;
-      drawFrameAt(sec);
+      await drawFrameAt(sec);
 
       const timestampUs = Math.round((f / fps) * 1_000_000);
       const videoFrame = new VideoFrame(renderCanvas, {

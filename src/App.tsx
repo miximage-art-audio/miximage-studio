@@ -18,18 +18,29 @@ import {
   ColorThemeKey,
   FitMode,
   FpsOption,
+  MediaInputType,
+  VideoAudioMode,
+  VideoLoopMode,
   WaveformColorMix,
   WaveformLayoutConfig,
   WaveformStyle,
   getDefaultWaveformLayout,
   getThemeColorMix,
+  resolveAudioTrimRange,
 } from './engine/presets';
 import { DEMO_ARTWORKS } from './engine/demoArtworks';
 import {
   RenderSurface,
   createRenderSurface,
   renderStudioFrame,
+  updateRenderSurfaceBase,
 } from './engine/renderer';
+import {
+  VideoLoopFrameCache,
+  extractVideoLoopFrames,
+  loadVideoElementFromUrl,
+  mapTimelineToVideoTime,
+} from './engine/videoLoop';
 
 function getPreviewDimensions(ratio: AspectRatioKey): { w: number; h: number } {
   const spec = ASPECT_RATIOS[ratio];
@@ -56,13 +67,26 @@ function StudioWorkspace() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [isRenderModalOpen, setIsRenderModalOpen] = useState(false);
 
-  // Image artwork state
+  // Visual media state (Image or Video)
+  const [mediaType, setMediaType] = useState<MediaInputType>('image');
   const [selectedArtworkId, setSelectedArtworkId] = useState<string>(DEMO_ARTWORKS[0].id);
   const [customImageName, setCustomImageName] = useState<string | null>(null);
   const [imageSrc, setImageSrc] = useState<string>(DEMO_ARTWORKS[0].src);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
 
-  // Render length state (null = full song by default)
+  // Video loop state
+  const [videoName, setVideoName] = useState<string | null>(null);
+  const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [videoDuration, setVideoDuration] = useState<number>(10);
+  const [loadedVideo, setLoadedVideo] = useState<HTMLVideoElement | null>(null);
+  const [videoLoopMode, setVideoLoopMode] = useState<VideoLoopMode>('repeat');
+  const [videoSpeed, setVideoSpeed] = useState<number>(1.0);
+  const [videoAudioMode, setVideoAudioMode] = useState<VideoAudioMode>('mute');
+  const [isExtractingVideoAudio, setIsExtractingVideoAudio] = useState<boolean>(false);
+  const [videoAudioError, setVideoAudioError] = useState<string | null>(null);
+
+  // Render trim & length state (starts at 0, full song by default)
+  const [startTime, setStartTime] = useState<number>(0);
   const [customDuration, setCustomDuration] = useState<number | null>(null);
 
   const [audioName, setAudioName] = useState<string>('Demo Bass Track (128 BPM · 16s)');
@@ -91,17 +115,20 @@ function StudioWorkspace() {
   const [audioBufferForRender, setAudioBufferForRender] = useState<AudioBuffer | null>(null);
   const [dspResult, setDspResult] = useState<DspAnalysisResult | null>(null);
 
-  // Song duration & active render duration (default: full song)
+  // Song duration, start trim & active render duration (default: 0s -> full song)
   const songDuration = useMemo(() => {
     return dspResult?.durationSec ?? (audioSamples ? audioSamples.length / audioSampleRate : 16);
   }, [dspResult?.durationSec, audioSamples, audioSampleRate]);
 
-  const effectiveDuration = useMemo(() => {
-    if (customDuration !== null && customDuration > 0) {
-      return Math.max(0.5, Math.min(customDuration, songDuration));
-    }
-    return Math.max(0.5, songDuration);
-  }, [customDuration, songDuration]);
+  const trimRange = useMemo(
+    () => resolveAudioTrimRange(songDuration, startTime, customDuration),
+    [songDuration, startTime, customDuration]
+  );
+  const clampedStartTime = trimRange.startTime;
+  const effectiveDuration = trimRange.effectiveDuration;
+
+  const startTimeRef = useRef<number>(clampedStartTime);
+  startTimeRef.current = clampedStartTime;
 
   // Playback UI State
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -131,6 +158,12 @@ function StudioWorkspace() {
   }, [effectiveDuration]);
 
   const paramsRef = useRef({
+    mediaType,
+    fitMode,
+    loadedVideo,
+    videoDuration,
+    videoLoopMode,
+    videoSpeed,
     style,
     theme,
     colorMix,
@@ -142,6 +175,12 @@ function StudioWorkspace() {
   });
 
   paramsRef.current = {
+    mediaType,
+    fitMode,
+    loadedVideo,
+    videoDuration,
+    videoLoopMode,
+    videoSpeed,
     style,
     theme,
     colorMix,
@@ -153,6 +192,57 @@ function StudioWorkspace() {
   };
 
   const customImgUrlRef = useRef<string | null>(null);
+  const customVideoUrlRef = useRef<string | null>(null);
+  const videoFileRef = useRef<File | null>(null);
+  const previewCacheRef = useRef<VideoLoopFrameCache | null>(null);
+  const previewBitmapsRef = useRef<Map<number, ImageBitmap>>(new Map());
+  const previewDecodingRef = useRef<Set<number>>(new Set());
+  const savedSeparateAudioRef = useRef<{
+    samples: Float32Array;
+    sampleRate: number;
+    buffer: AudioBuffer | null;
+    name: string;
+    isDemo: boolean;
+  } | null>(null);
+
+  const clearPreviewVideoCache = useCallback(() => {
+    for (const bmp of previewBitmapsRef.current.values()) {
+      bmp.close();
+    }
+    previewBitmapsRef.current.clear();
+    previewDecodingRef.current.clear();
+    if (previewCacheRef.current) {
+      previewCacheRef.current.blobs.length = 0;
+      previewCacheRef.current = null;
+    }
+  }, []);
+
+  const prefetchPreviewBitmap = useCallback((idx: number) => {
+    const cache = previewCacheRef.current;
+    if (!cache || idx < 0 || idx >= cache.blobs.length) return;
+    if (previewBitmapsRef.current.has(idx) || previewDecodingRef.current.has(idx)) return;
+    previewDecodingRef.current.add(idx);
+    createImageBitmap(cache.blobs[idx])
+      .then((bmp) => {
+        if (previewCacheRef.current !== cache) {
+          bmp.close();
+          return;
+        }
+        previewBitmapsRef.current.set(idx, bmp);
+        if (previewBitmapsRef.current.size > 10) {
+          const oldestKey = previewBitmapsRef.current.keys().next().value;
+          if (oldestKey !== undefined && oldestKey !== idx) {
+            const oldBmp = previewBitmapsRef.current.get(oldestKey);
+            oldBmp?.close();
+            previewBitmapsRef.current.delete(oldestKey);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        previewDecodingRef.current.delete(idx);
+      });
+  }, []);
 
   // 1. Load artwork image into HTMLImageElement
   useEffect(() => {
@@ -170,14 +260,62 @@ function StudioWorkspace() {
     };
   }, [imageSrc]);
 
-  // 2. Rebuild preview RenderSurface when image, ratio, or fitMode changes
+  // 1b. Build lightweight background preview cache for smooth Ping-Pong reverse playback on short loops
   useEffect(() => {
-    if (!canvasRef.current || !loadedImage) return;
+    clearPreviewVideoCache();
+    if (mediaType !== 'video' || !videoSrc || videoDuration > 18) return;
+
+    const controller = new AbortController();
+    extractVideoLoopFrames({
+      videoUrl: videoSrc,
+      fps: 20,
+      maxDim: 560,
+      quality: 0.8,
+      signal: controller.signal,
+    })
+      .then((cache) => {
+        if (!controller.signal.aborted) {
+          previewCacheRef.current = cache;
+        } else {
+          cache.blobs.length = 0;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      controller.abort();
+      clearPreviewVideoCache();
+    };
+  }, [mediaType, videoSrc, videoDuration, clearPreviewVideoCache]);
+
+  // 2. Rebuild preview RenderSurface when image/video, ratio, or fitMode changes
+  useEffect(() => {
+    if (!canvasRef.current) return;
     const { w, h } = getPreviewDimensions(ratio);
     canvasRef.current.width = w;
     canvasRef.current.height = h;
+
+    if (mediaType === 'video') {
+      if (loadedVideo) {
+        const blank = document.createElement('canvas');
+        blank.width = w;
+        blank.height = h;
+        const surf = createRenderSurface(blank, w, h, fitMode);
+        updateRenderSurfaceBase(
+          surf,
+          loadedVideo,
+          loadedVideo.videoWidth || w,
+          loadedVideo.videoHeight || h,
+          fitMode
+        );
+        surfaceRef.current = surf;
+      }
+      return;
+    }
+
+    if (!loadedImage) return;
     surfaceRef.current = createRenderSurface(loadedImage, w, h, fitMode);
-  }, [loadedImage, ratio, fitMode, activeTab]);
+  }, [mediaType, loadedImage, loadedVideo, ratio, fitMode, activeTab]);
 
   // 3. Helper to stop Web Audio playback cleanly
   const stopAudioSource = useCallback(() => {
@@ -197,6 +335,8 @@ function StudioWorkspace() {
   const loadDemoAudio = useCallback(() => {
     stopAudioSource();
     setAudioBufferForRender(null);
+    startTimeRef.current = 0;
+    setStartTime(0);
     setCustomDuration(null);
     setIsPlaying(false);
     playStateRef.current.isPlaying = false;
@@ -214,6 +354,8 @@ function StudioWorkspace() {
       setAudioSampleRate(sr);
       setAudioName('Demo Bass Track (128 BPM · 16s)');
       setIsDemoAudio(true);
+      setVideoAudioMode('mute');
+      setVideoAudioError(null);
       setIsAnalyzing(false);
     }, 20);
   }, [stopAudioSource]);
@@ -222,12 +364,14 @@ function StudioWorkspace() {
     loadDemoAudio();
     return () => {
       stopAudioSource();
+      clearPreviewVideoCache();
       if (customImgUrlRef.current) URL.revokeObjectURL(customImgUrlRef.current);
+      if (customVideoUrlRef.current) URL.revokeObjectURL(customVideoUrlRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, [loadDemoAudio, stopAudioSource]);
+  }, [loadDemoAudio, stopAudioSource, clearPreviewVideoCache]);
 
   // 5. Re-run DSP analysis whenever audioSamples, sampleRate, or fps changes
   useEffect(() => {
@@ -247,6 +391,12 @@ function StudioWorkspace() {
       const canvas = canvasRef.current;
       const surface = surfaceRef.current;
       const {
+        mediaType: activeMedia,
+        fitMode: activeFit,
+        loadedVideo: vidEl,
+        videoDuration: vDur,
+        videoLoopMode: vLoop,
+        videoSpeed: vSpeed,
         dspResult: dsp,
         style: s,
         theme: t,
@@ -260,7 +410,76 @@ function StudioWorkspace() {
       const ctx = canvas.getContext('2d');
       if (!ctx) return { bassVal: 0, onsetFlux: 0 };
 
-      const audioTime = isDemoAudio ? timeSec % (dsp.durationSec || 16) : timeSec;
+      if (activeMedia === 'video' && vidEl) {
+        const { videoTime, isReverse } = mapTimelineToVideoTime(
+          timeSec,
+          vDur,
+          vLoop,
+          vSpeed
+        );
+        const vW = vidEl.videoWidth || surface.width;
+        const vH = vidEl.videoHeight || surface.height;
+
+        if (playStateRef.current.isPlaying) {
+          if (!isReverse) {
+            if (Math.abs(vidEl.playbackRate - vSpeed) > 0.01) {
+              vidEl.playbackRate = vSpeed;
+            }
+            if (vidEl.paused) {
+              vidEl.play().catch(() => {});
+            }
+            if (!vidEl.seeking && Math.abs(vidEl.currentTime - videoTime) > 0.22) {
+              vidEl.currentTime = videoTime;
+            }
+            updateRenderSurfaceBase(surface, vidEl, vW, vH, activeFit);
+          } else {
+            if (!vidEl.paused) {
+              vidEl.pause();
+            }
+            const cache = previewCacheRef.current;
+            let drewFromCache = false;
+            if (cache && cache.blobs.length > 0) {
+              const idx = Math.max(
+                0,
+                Math.min(cache.blobs.length - 1, Math.round(videoTime * cache.fps))
+              );
+              const cachedBmp = previewBitmapsRef.current.get(idx);
+              prefetchPreviewBitmap(idx);
+              prefetchPreviewBitmap(idx - 1);
+              prefetchPreviewBitmap(idx - 2);
+              if (cachedBmp) {
+                updateRenderSurfaceBase(
+                  surface,
+                  cachedBmp,
+                  cachedBmp.width,
+                  cachedBmp.height,
+                  activeFit
+                );
+                drewFromCache = true;
+              }
+            }
+            if (!drewFromCache) {
+              if (!vidEl.seeking && Math.abs(vidEl.currentTime - videoTime) > 0.035) {
+                vidEl.currentTime = videoTime;
+              }
+              updateRenderSurfaceBase(surface, vidEl, vW, vH, activeFit);
+            }
+          }
+        } else {
+          if (!vidEl.paused) {
+            vidEl.pause();
+          }
+          if (!vidEl.seeking && Math.abs(vidEl.currentTime - videoTime) > 0.025) {
+            vidEl.currentTime = videoTime;
+          }
+          updateRenderSurfaceBase(surface, vidEl, vW, vH, activeFit);
+        }
+      }
+
+      const songPos = startTimeRef.current + timeSec;
+      const audioTime = isDemoAudio
+        ? songPos % (dsp.durationSec || 16)
+        : Math.min(songPos, dsp.durationSec);
       const specCol = new Float32Array(64);
       const { bassVal, onsetFlux, exactFrame } = sampleDspAtTime(dsp, audioTime, specCol);
 
@@ -280,8 +499,23 @@ function StudioWorkspace() {
       );
       return { bassVal, onsetFlux };
     },
-    [isDemoAudio]
+    [isDemoAudio, prefetchPreviewBitmap]
   );
+
+  // Redraw when an async video seek completes while paused
+  useEffect(() => {
+    if (!loadedVideo || mediaType !== 'video') return;
+    const onSeeked = () => {
+      if (playStateRef.current.isPlaying || activeTab !== 'studio') return;
+      const { bassVal, onsetFlux } = drawFrameAtTime(playStateRef.current.offsetSec);
+      setCurrentBassVal(bassVal);
+      setCurrentOnsetFlux(onsetFlux);
+    };
+    loadedVideo.addEventListener('seeked', onSeeked);
+    return () => {
+      loadedVideo.removeEventListener('seeked', onSeeked);
+    };
+  }, [loadedVideo, mediaType, activeTab, drawFrameAtTime]);
 
   // Re-draw static preview immediately whenever parameters, surface, or seek time change while paused
   useEffect(() => {
@@ -291,7 +525,11 @@ function StudioWorkspace() {
     setCurrentOnsetFlux(onsetFlux);
   }, [
     activeTab,
+    mediaType,
     loadedImage,
+    loadedVideo,
+    videoLoopMode,
+    videoSpeed,
     ratio,
     fitMode,
     style,
@@ -302,6 +540,7 @@ function StudioWorkspace() {
     fps,
     waveformLayout,
     dspResult,
+    clampedStartTime,
     currentTime,
     drawFrameAtTime,
   ]);
@@ -335,6 +574,9 @@ function StudioWorkspace() {
 
       if (elapsed >= state.durationSec) {
         stopAudioSource();
+        if (paramsRef.current.loadedVideo && !paramsRef.current.loadedVideo.paused) {
+          paramsRef.current.loadedVideo.pause();
+        }
         state.isPlaying = false;
         state.offsetSec = 0;
         setIsPlaying(false);
@@ -408,11 +650,17 @@ function StudioWorkspace() {
         src.buffer = audioBufferRef.current;
         src.loop = isDemoAudio;
         src.connect(gainNodeRef.current);
+        const absoluteOffset = startTimeRef.current + offsetSec;
         const clamped = Math.max(
           0,
-          Math.min(offsetSec, Math.max(0, audioBufferRef.current.duration - 0.05))
+          Math.min(absoluteOffset, Math.max(0, audioBufferRef.current.duration - 0.05))
         );
-        src.start(0, isDemoAudio ? offsetSec % audioBufferRef.current.duration : clamped);
+        const remainingClipSec = Math.max(0.05, playStateRef.current.durationSec - offsetSec);
+        src.start(
+          0,
+          isDemoAudio ? absoluteOffset % audioBufferRef.current.duration : clamped,
+          remainingClipSec
+        );
         sourceNodeRef.current = src;
         playStateRef.current.startedAtCtxTime = ctx.currentTime;
       }
@@ -439,6 +687,9 @@ function StudioWorkspace() {
         }
       }
       stopAudioSource();
+      if (loadedVideo && !loadedVideo.paused) {
+        loadedVideo.pause();
+      }
       playStateRef.current.isPlaying = false;
       playStateRef.current.offsetSec = Math.min(currentPos, effectiveDuration);
       setIsPlaying(false);
@@ -450,7 +701,7 @@ function StudioWorkspace() {
           : playStateRef.current.offsetSec;
       startPlaybackAt(startAt);
     }
-  }, [dspResult, effectiveDuration, startPlaybackAt, stopAudioSource]);
+  }, [dspResult, effectiveDuration, loadedVideo, startPlaybackAt, stopAudioSource]);
 
   const handleRestart = useCallback(() => {
     if (playStateRef.current.isPlaying) {
@@ -488,42 +739,9 @@ function StudioWorkspace() {
     }
   }, [isMuted]);
 
-  // 9. Handle Image & Audio Uploads (Images & Audio ONLY)
-  const handleSelectDemoArtwork = (id: string) => {
-    const found = DEMO_ARTWORKS.find((a) => a.id === id);
-    if (!found) return;
-    setSelectedArtworkId(id);
-    setCustomImageName(null);
-    setFitMode('center');
-    setImageSrc(found.src);
-  };
-
-  const handleUploadImage = (file: File) => {
-    if (customImgUrlRef.current) {
-      URL.revokeObjectURL(customImgUrlRef.current);
-    }
-    const url = URL.createObjectURL(file);
-    customImgUrlRef.current = url;
-    setSelectedArtworkId('custom');
-    setCustomImageName(file.name);
-    setImageSrc(url);
-  };
-
-  const handleUploadAudio = async (file: File) => {
-    stopAudioSource();
-    setAudioBufferForRender(null);
-    audioBufferRef.current = null;
-    setAudioSamples(null);
-    setDspResult(null);
-    setIsPlaying(false);
-    playStateRef.current.isPlaying = false;
-    playStateRef.current.offsetSec = 0;
-    setCurrentTime(0);
-    setCustomDuration(null); // Always default to full song length!
-    setAudioError(null);
-    setIsAnalyzing(true);
-
-    try {
+  // 9. Handle Image, Video & Audio Uploads
+  const decodeMediaFileAudio = useCallback(
+    async (file: File): Promise<AudioBuffer> => {
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -547,16 +765,201 @@ function StudioWorkspace() {
           body: form,
         });
         if (!res.ok) {
-          throw new Error('เบราว์เซอร์อ่านไฟล์เสียงนี้ไม่ได้ กรุณาใช้ MP3 หรือ WAV PCM ที่รองรับ');
+          throw new Error('ไม่สามารถถอดรหัสแทร็กเสียงจากไฟล์นี้ได้');
         }
         const wavBytes = await res.arrayBuffer();
         decodedBuffer = await decodeCtx.decodeAudioData(wavBytes);
       }
 
       if (!decodedBuffer || !decodedBuffer.length || decodedBuffer.duration <= 0) {
-        throw new Error('ไฟล์เสียงไม่มีข้อมูล');
+        throw new Error('ไฟล์ไม่มีข้อมูลเสียง');
+      }
+      return decodedBuffer;
+    },
+    [isMuted]
+  );
+
+  const handleSelectDemoArtwork = (id: string) => {
+    const found = DEMO_ARTWORKS.find((a) => a.id === id);
+    if (!found) return;
+    if (loadedVideo && !loadedVideo.paused) {
+      loadedVideo.pause();
+    }
+    setMediaType('image');
+    setSelectedArtworkId(id);
+    setCustomImageName(null);
+    setFitMode('center');
+    setImageSrc(found.src);
+  };
+
+  const handleUploadImage = (file: File) => {
+    if (customImgUrlRef.current) {
+      URL.revokeObjectURL(customImgUrlRef.current);
+    }
+    if (loadedVideo && !loadedVideo.paused) {
+      loadedVideo.pause();
+    }
+    const url = URL.createObjectURL(file);
+    customImgUrlRef.current = url;
+    setMediaType('image');
+    setSelectedArtworkId('custom');
+    setCustomImageName(file.name);
+    setImageSrc(url);
+  };
+
+  const handleUploadVideo = async (file: File) => {
+    setVideoAudioError(null);
+    setAudioError(null);
+
+    if (loadedVideo) {
+      loadedVideo.pause();
+      loadedVideo.removeAttribute('src');
+      loadedVideo.load();
+    }
+    if (customVideoUrlRef.current) {
+      URL.revokeObjectURL(customVideoUrlRef.current);
+    }
+
+    const url = URL.createObjectURL(file);
+    customVideoUrlRef.current = url;
+    videoFileRef.current = file;
+
+    try {
+      const { video, duration } = await loadVideoElementFromUrl(url);
+      setLoadedVideo(video);
+      setVideoSrc(url);
+      setVideoName(file.name);
+      setVideoDuration(duration);
+      setMediaType('video');
+      setFitMode('cover');
+
+      // If previous video was supplying extracted audio, restore separate track or stay muted on new video
+      if (videoAudioMode === 'extract') {
+        if (savedSeparateAudioRef.current) {
+          const prev = savedSeparateAudioRef.current;
+          savedSeparateAudioRef.current = null;
+          stopAudioSource();
+          audioBufferRef.current = prev.buffer;
+          setAudioBufferForRender(prev.buffer);
+          setAudioSamples(prev.samples);
+          setAudioSampleRate(prev.sampleRate);
+          setAudioName(prev.name);
+          setIsDemoAudio(prev.isDemo);
+        } else {
+          loadDemoAudio();
+        }
+        setVideoAudioMode('mute');
+      }
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      if (customVideoUrlRef.current === url) {
+        customVideoUrlRef.current = null;
+      }
+      setVideoAudioError(
+        err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์วิดีโอนี้ได้'
+      );
+    }
+  };
+
+  const handleChangeVideoAudioMode = async (nextMode: VideoAudioMode) => {
+    if (nextMode === videoAudioMode) return;
+    setVideoAudioError(null);
+
+    if (nextMode === 'mute') {
+      setVideoAudioMode('mute');
+      stopAudioSource();
+      setIsPlaying(false);
+      playStateRef.current.isPlaying = false;
+      playStateRef.current.offsetSec = 0;
+      setCurrentTime(0);
+      startTimeRef.current = 0;
+      setStartTime(0);
+      setCustomDuration(null);
+
+      if (savedSeparateAudioRef.current) {
+        const prev = savedSeparateAudioRef.current;
+        savedSeparateAudioRef.current = null;
+        audioBufferRef.current = prev.buffer;
+        setAudioBufferForRender(prev.buffer);
+        setAudioSamples(prev.samples);
+        setAudioSampleRate(prev.sampleRate);
+        setAudioName(prev.name);
+        setIsDemoAudio(prev.isDemo);
+      } else {
+        loadDemoAudio();
+      }
+      return;
+    }
+
+    const vFile = videoFileRef.current;
+    if (!vFile) return;
+
+    const snapshot =
+      audioSamples && videoAudioMode === 'mute'
+        ? {
+            samples: audioSamples,
+            sampleRate: audioSampleRate,
+            buffer: audioBufferForRender,
+            name: audioName,
+            isDemo: isDemoAudio,
+          }
+        : null;
+
+    setIsExtractingVideoAudio(true);
+    try {
+      const decodedBuffer = await decodeMediaFileAudio(vFile);
+      if (snapshot) {
+        savedSeparateAudioRef.current = snapshot;
       }
 
+      stopAudioSource();
+      setIsPlaying(false);
+      playStateRef.current.isPlaying = false;
+      playStateRef.current.offsetSec = 0;
+      setCurrentTime(0);
+      startTimeRef.current = 0;
+      setStartTime(0);
+      setCustomDuration(null);
+
+      const mono = mixAudioBufferToMono(decodedBuffer);
+      audioBufferRef.current = decodedBuffer;
+      setAudioBufferForRender(decodedBuffer);
+      setAudioSamples(mono);
+      setAudioSampleRate(decodedBuffer.sampleRate);
+      setAudioName(`${vFile.name} (เสียงจากวิดีโอ)`);
+      setIsDemoAudio(false);
+      setVideoAudioMode('extract');
+    } catch {
+      setVideoAudioError(
+        'ไฟล์วิดีโอนี้ไม่มีแทร็กเสียง หรือเบราว์เซอร์ถอดรหัสไม่ได้ (ใช้งานแบบปิดเสียงคู่กับเพลงแยกได้)'
+      );
+      setVideoAudioMode('mute');
+    } finally {
+      setIsExtractingVideoAudio(false);
+    }
+  };
+
+  const handleUploadAudio = async (file: File) => {
+    stopAudioSource();
+    savedSeparateAudioRef.current = null;
+    setVideoAudioMode('mute');
+    setVideoAudioError(null);
+    setAudioBufferForRender(null);
+    audioBufferRef.current = null;
+    setAudioSamples(null);
+    setDspResult(null);
+    setIsPlaying(false);
+    playStateRef.current.isPlaying = false;
+    playStateRef.current.offsetSec = 0;
+    setCurrentTime(0);
+    startTimeRef.current = 0;
+    setStartTime(0);
+    setCustomDuration(null); // Always default to full song length!
+    setAudioError(null);
+    setIsAnalyzing(true);
+
+    try {
+      const decodedBuffer = await decodeMediaFileAudio(file);
       const mono = mixAudioBufferToMono(decodedBuffer);
       audioBufferRef.current = decodedBuffer;
       setAudioBufferForRender(decodedBuffer);
@@ -597,6 +1000,25 @@ function StudioWorkspace() {
     setWaveformLayout(getDefaultWaveformLayout(style));
   };
 
+  const handleChangeStartTime = useCallback(
+    (nextStart: number) => {
+      const nextRange = resolveAudioTrimRange(songDuration, nextStart, customDuration);
+      startTimeRef.current = nextRange.startTime;
+      playStateRef.current.durationSec = nextRange.effectiveDuration;
+      setStartTime(nextRange.startTime);
+      playStateRef.current.offsetSec = 0;
+      setCurrentTime(0);
+      if (playStateRef.current.isPlaying) {
+        startPlaybackAt(0);
+      } else {
+        const { bassVal, onsetFlux } = drawFrameAtTime(0);
+        setCurrentBassVal(bassVal);
+        setCurrentOnsetFlux(onsetFlux);
+      }
+    },
+    [customDuration, drawFrameAtTime, songDuration, startPlaybackAt]
+  );
+
   const workflowDefaults = useMemo(
     () => ({
       ratio,
@@ -611,13 +1033,17 @@ function StudioWorkspace() {
   );
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#090D16] text-slate-100 flex flex-col">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden metal-canvas-bg text-[#11161E] flex flex-col">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onOpenRenderModal={() => setIsRenderModalOpen(true)}
         isRendering={false}
-        canRender={!isAnalyzing && Boolean(loadedImage) && Boolean(audioSamples)}
+        canRender={
+          !isAnalyzing &&
+          (mediaType === 'video' ? Boolean(loadedVideo) : Boolean(loadedImage)) &&
+          Boolean(audioSamples)
+        }
       />
 
       <main
@@ -660,8 +1086,17 @@ function StudioWorkspace() {
 
             <div className="min-h-0 lg:h-full flex flex-col">
               <ControlRail
+                mediaType={mediaType}
                 selectedArtworkId={selectedArtworkId}
                 customImageName={customImageName}
+                videoName={videoName}
+                videoDuration={videoDuration}
+                videoLoopMode={videoLoopMode}
+                videoSpeed={videoSpeed}
+                videoAudioMode={videoAudioMode}
+                isExtractingVideoAudio={isExtractingVideoAudio}
+                videoAudioError={videoAudioError}
+                startTime={clampedStartTime}
                 customDuration={customDuration}
                 audioName={audioName}
                 isDemoAudio={isDemoAudio}
@@ -678,6 +1113,11 @@ function StudioWorkspace() {
                 audioError={audioError}
                 onSelectDemoArtwork={handleSelectDemoArtwork}
                 onUploadImage={handleUploadImage}
+                onUploadVideo={handleUploadVideo}
+                onChangeVideoLoopMode={setVideoLoopMode}
+                onChangeVideoSpeed={setVideoSpeed}
+                onChangeVideoAudioMode={handleChangeVideoAudioMode}
+                onChangeStartTime={handleChangeStartTime}
                 onChangeCustomDuration={setCustomDuration}
                 onUseDemoAudio={loadDemoAudio}
                 onUploadAudio={handleUploadAudio}
@@ -709,7 +1149,13 @@ function StudioWorkspace() {
       <RenderExportModal
         isOpen={isRenderModalOpen}
         onClose={() => setIsRenderModalOpen(false)}
+        mediaType={mediaType}
         imageEl={loadedImage}
+        videoSrc={videoSrc}
+        videoDuration={videoDuration}
+        videoLoopMode={videoLoopMode}
+        videoSpeed={videoSpeed}
+        startTime={clampedStartTime}
         renderDuration={effectiveDuration}
         songDuration={songDuration}
         showWaveform={showWaveform}
