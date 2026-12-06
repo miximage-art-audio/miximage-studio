@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import { ArchitectureGuideView } from './components/ArchitectureGuideView';
 import { CloudPipelineView } from './components/CloudPipelineView';
 import { ControlRail } from './components/ControlRail';
+import { GoogleDriveView } from './components/GoogleDriveView';
 import { PinLoginGate } from './components/PinLoginGate';
 import { RenderExportModal } from './components/RenderExportModal';
 import { StudioStage } from './components/StudioStage';
 import { TopBar, WorkspaceTab } from './components/TopBar';
+import { googleSignIn, initDriveAuth, logoutDrive } from './engine/googleDrive';
 import {
   DspAnalysisResult,
   analyzeAudioSamples,
@@ -66,6 +69,59 @@ function mixAudioBufferToMono(buffer: AudioBuffer): Float32Array {
 function StudioWorkspace() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [isRenderModalOpen, setIsRenderModalOpen] = useState(false);
+
+  // Google Drive Auth state (access token kept in memory only via engine/googleDrive.ts)
+  const [driveNeedsAuth, setDriveNeedsAuth] = useState<boolean>(true);
+  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [isDriveSigningIn, setIsDriveSigningIn] = useState<boolean>(false);
+  const [driveAuthError, setDriveAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = initDriveAuth(
+      (user, token) => {
+        setDriveUser(user);
+        setDriveAccessToken(token);
+        setDriveNeedsAuth(false);
+        setDriveAuthError(null);
+      },
+      () => {
+        setDriveUser(null);
+        setDriveAccessToken(null);
+        setDriveNeedsAuth(true);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const handleDriveSignIn = useCallback(async () => {
+    setIsDriveSigningIn(true);
+    setDriveAuthError(null);
+    try {
+      const result = await googleSignIn();
+      setDriveUser(result.user);
+      setDriveAccessToken(result.accessToken);
+      setDriveNeedsAuth(false);
+    } catch (err) {
+      setDriveAuthError(
+        err instanceof Error ? err.message : 'เข้าสู่ระบบ Google Drive ไม่สำเร็จ'
+      );
+    } finally {
+      setIsDriveSigningIn(false);
+    }
+  }, []);
+
+  const handleDriveSignOut = useCallback(async () => {
+    await logoutDrive();
+    setDriveUser(null);
+    setDriveAccessToken(null);
+    setDriveNeedsAuth(true);
+  }, []);
+
+  const handleDriveRequireReauth = useCallback(() => {
+    setDriveAccessToken(null);
+    setDriveNeedsAuth(true);
+  }, []);
 
   // Visual media state (Image or Video)
   const [mediaType, setMediaType] = useState<MediaInputType>('image');
@@ -1131,9 +1187,33 @@ function StudioWorkspace() {
                 onChangeFps={setFps}
                 onChangeWaveformLayout={handleChangeWaveformLayout}
                 onResetWaveformLayout={handleResetWaveformLayout}
+                onOpenGoogleDrive={() => setActiveTab('drive')}
               />
             </div>
           </div>
+        )}
+
+        {activeTab === 'drive' && (
+          <GoogleDriveView
+            needsAuth={driveNeedsAuth}
+            isSigningIn={isDriveSigningIn}
+            user={driveUser}
+            accessToken={driveAccessToken}
+            authError={driveAuthError}
+            onSignIn={handleDriveSignIn}
+            onSignOut={handleDriveSignOut}
+            onRequireReauth={handleDriveRequireReauth}
+            onImportToStudio={async (file, kind) => {
+              if (kind === 'image') {
+                handleUploadImage(file);
+              } else if (kind === 'video') {
+                await handleUploadVideo(file);
+              } else {
+                await handleUploadAudio(file);
+              }
+              setActiveTab('studio');
+            }}
+          />
         )}
 
         {activeTab === 'code' && <CloudPipelineView defaults={workflowDefaults} />}
@@ -1171,6 +1251,11 @@ function StudioWorkspace() {
         bassIntensity={bassIntensity}
         fps={fps}
         waveformLayout={waveformLayout}
+        driveNeedsAuth={driveNeedsAuth}
+        driveAccessToken={driveAccessToken}
+        driveIsSigningIn={isDriveSigningIn}
+        onDriveSignIn={handleDriveSignIn}
+        onDriveRequireReauth={handleDriveRequireReauth}
       />
     </div>
   );

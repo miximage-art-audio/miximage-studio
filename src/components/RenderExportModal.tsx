@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Film, X } from 'lucide-react';
+import { Check, Download, Film, HardDrive, X } from 'lucide-react';
 import { DspAnalysisResult, analyzeAudioSamples, sampleDspAtTime } from '../engine/dsp';
+import {
+  DriveFileItem,
+  findDriveFileByExactName,
+  uploadBlobToDrive,
+} from '../engine/googleDrive';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { isWebCodecsAvailable, exportVideoWithWebCodecs } from '../engine/mp4Encoder';
 import {
   ASPECT_RATIOS,
@@ -60,6 +66,11 @@ export interface RenderExportModalProps {
   bassIntensity: number;
   fps: FpsOption;
   waveformLayout: WaveformLayoutConfig;
+  driveNeedsAuth?: boolean;
+  driveAccessToken?: string | null;
+  driveIsSigningIn?: boolean;
+  onDriveSignIn?: () => Promise<void>;
+  onDriveRequireReauth?: () => void;
 }
 
 type RenderStatus = 'idle' | 'rendering' | 'done' | 'error';
@@ -101,6 +112,11 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   bassIntensity,
   fps,
   waveformLayout,
+  driveNeedsAuth = true,
+  driveAccessToken = null,
+  driveIsSigningIn = false,
+  onDriveSignIn,
+  onDriveRequireReauth,
 }) => {
   const [resolutionScale, setResolutionScale] = useState<'1080p' | '720p'>('1080p');
   const [status, setStatus] = useState<RenderStatus>('idle');
@@ -109,7 +125,15 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoFormat, setVideoFormat] = useState<RecordingFormat | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isSavingToDrive, setIsSavingToDrive] = useState(false);
+  const [driveSavedName, setDriveSavedName] = useState<string | null>(null);
+  const [driveSaveError, setDriveSaveError] = useState<string | null>(null);
+  const [overwriteCandidate, setOverwriteCandidate] = useState<{
+    existing: DriveFileItem;
+    fileName: string;
+  } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const renderedBlobRef = useRef<Blob | null>(null);
 
   const webCodecsAvailable = isWebCodecsAvailable();
   const supportedFallbackFormat = getBrowserRecordingFormat();
@@ -154,17 +178,75 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleClose = () => {
-    if (status === 'rendering') return;
+    if (status === 'rendering' || isSavingToDrive) return;
     if (videoUrl) {
       URL.revokeObjectURL(videoUrl);
       setVideoUrl(null);
     }
+    renderedBlobRef.current = null;
     setVideoFormat(null);
     setStatus('idle');
     setProgressPct(0);
     setStatusText('');
     setErrorMsg(null);
+    setDriveSavedName(null);
+    setDriveSaveError(null);
+    setOverwriteCandidate(null);
     onClose();
+  };
+
+  const getOutputFileName = (ext: string) =>
+    `miximage_${ratio.replace(':', 'x')}_${showWaveform ? style : 'no_wave'}_${fps}fps.${ext}`;
+
+  const handleSaveToDrive = async (mode: 'check' | 'new' | 'overwrite' = 'check') => {
+    const blob = renderedBlobRef.current;
+    if (!blob || !videoFormat) return;
+    if (!driveAccessToken) {
+      onDriveRequireReauth?.();
+      return;
+    }
+
+    const baseName = getOutputFileName(videoFormat.extension);
+    setIsSavingToDrive(true);
+    setDriveSaveError(null);
+
+    try {
+      if (mode === 'check') {
+        const existing = await findDriveFileByExactName(baseName, driveAccessToken);
+        if (existing) {
+          setOverwriteCandidate({ existing, fileName: baseName });
+          setIsSavingToDrive(false);
+          return;
+        }
+      }
+
+      const finalName =
+        mode === 'new'
+          ? `miximage_${ratio.replace(':', 'x')}_${Date.now()}.${videoFormat.extension}`
+          : baseName;
+
+      const uploaded = await uploadBlobToDrive({
+        blob,
+        fileName: finalName,
+        mimeType: videoFormat.mimeType || blob.type,
+        overwriteFileId: mode === 'overwrite' ? overwriteCandidate?.existing.id : undefined,
+        accessToken: driveAccessToken,
+      });
+
+      setOverwriteCandidate(null);
+      setDriveSavedName(uploaded.name);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'AUTH_REQUIRED') {
+        setOverwriteCandidate(null);
+        onDriveRequireReauth?.();
+      } else {
+        setDriveSaveError(
+          err instanceof Error ? err.message : 'ไม่สามารถบันทึกลง Google Drive ได้'
+        );
+      }
+    } finally {
+      setIsSavingToDrive(false);
+    }
   };
 
   const renderWithMediaRecorderFallback = async (
@@ -371,6 +453,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
         URL.revokeObjectURL(videoUrl);
         setVideoUrl(null);
       }
+      renderedBlobRef.current = null;
+      setDriveSavedName(null);
+      setDriveSaveError(null);
+      setOverwriteCandidate(null);
       setVideoFormat(null);
       setErrorMsg(null);
       setStatus('rendering');
@@ -525,6 +611,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       }
 
       const url = URL.createObjectURL(outputBlob);
+      renderedBlobRef.current = outputBlob;
       setVideoUrl(url);
       setVideoFormat(outputFormat);
       setProgressPct(100);
@@ -792,14 +879,98 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 controls
                 className="w-full max-h-[260px] rounded-2xl border-2 border-[#232934] bg-black shadow-lg"
               />
-              <a
-                href={videoUrl}
-                download={`miximage_${ratio.replace(':', 'x')}_${showWaveform ? style : 'no_wave'}_${fps}fps.${videoFormat.extension}`}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-active text-sm font-semibold transition-all"
-              >
-                <Download className="w-4 h-4" aria-hidden="true" />
-                <span>ดาวน์โหลดไฟล์ .{videoFormat.extension.toUpperCase()}</span>
-              </a>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <a
+                  href={videoUrl}
+                  download={getOutputFileName(videoFormat.extension)}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-active text-sm font-semibold transition-all"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  <span>ดาวน์โหลดไฟล์ .{videoFormat.extension.toUpperCase()}</span>
+                </a>
+
+                {driveNeedsAuth ? (
+                  <div className="flex items-center justify-center">
+                    <GoogleSignInButton
+                      onClick={() => onDriveSignIn?.()}
+                      disabled={driveIsSigningIn}
+                      label={driveIsSigningIn ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSavingToDrive}
+                    onClick={() => handleSaveToDrive('check')}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl metal-btn-3d text-sm font-semibold transition-all disabled:opacity-50"
+                  >
+                    {driveSavedName ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-800" aria-hidden="true" />
+                        <span>บันทึกซ้ำลง Drive</span>
+                      </>
+                    ) : (
+                      <>
+                        <HardDrive className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {isSavingToDrive ? 'กำลังอัปโหลด...' : 'บันทึกลง Google Drive'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {driveSavedName && (
+                <p className="text-xs font-semibold text-engraved metal-well-3d rounded-xl px-3 py-2 text-center">
+                  ✓ บันทึกไฟล์ "{driveSavedName}" ลงใน Google Drive เรียบร้อยแล้ว
+                </p>
+              )}
+
+              {driveSaveError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-rose-900 bg-rose-200/70 border border-rose-500/60 rounded-xl p-2.5"
+                >
+                  {driveSaveError}
+                </p>
+              )}
+
+              {overwriteCandidate && (
+                <div className="metal-well-3d rounded-2xl p-3.5 flex flex-col gap-2.5">
+                  <p className="text-xs font-semibold text-engraved leading-relaxed">
+                    พบไฟล์ชื่อ{' '}
+                    <span className="font-mono font-bold">"{overwriteCandidate.fileName}"</span>{' '}
+                    อยู่ใน Google Drive แล้ว คุณต้องการเขียนทับไฟล์เดิมหรือบันทึกเป็นไฟล์ใหม่?
+                  </p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isSavingToDrive}
+                      onClick={() => setOverwriteCandidate(null)}
+                      className="px-3 py-1.5 rounded-lg metal-btn-3d text-xs font-semibold"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingToDrive}
+                      onClick={() => handleSaveToDrive('new')}
+                      className="px-3 py-1.5 rounded-lg metal-btn-3d text-xs font-semibold"
+                    >
+                      บันทึกเป็นไฟล์ใหม่
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingToDrive}
+                      onClick={() => handleSaveToDrive('overwrite')}
+                      className="px-3 py-1.5 rounded-lg metal-btn-active text-xs font-semibold"
+                    >
+                      ยืนยันเขียนทับไฟล์เดิม
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

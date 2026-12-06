@@ -5,6 +5,7 @@ import {
   Clock,
   EyeOff,
   Film,
+  HardDrive,
   ImagePlus,
   Music2,
   Repeat,
@@ -88,6 +89,7 @@ interface ControlRailProps {
   onChangeFps: (fps: FpsOption) => void;
   onChangeWaveformLayout: (next: WaveformLayoutConfig) => void;
   onResetWaveformLayout: () => void;
+  onOpenGoogleDrive?: () => void;
   children?: React.ReactNode;
 }
 
@@ -142,6 +144,7 @@ export const ControlRail: React.FC<ControlRailProps> = ({
   onChangeFps,
   onChangeWaveformLayout,
   onResetWaveformLayout,
+  onOpenGoogleDrive,
   children,
 }) => {
   const imgInputRef = useRef<HTMLInputElement>(null);
@@ -206,7 +209,7 @@ export const ControlRail: React.FC<ControlRailProps> = ({
           <h2 className="text-xs sm:text-sm font-bold text-engraved">
             1. สื่อต้นฉบับ (ภาพ / วิดีโอ และเพลง)
           </h2>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               onClick={() => imgInputRef.current?.click()}
@@ -227,6 +230,16 @@ export const ControlRail: React.FC<ControlRailProps> = ({
               <Film className="w-3.5 h-3.5" aria-hidden="true" />
               <span>เลือกวิดีโอ (.mp4, .mov)</span>
             </button>
+            {onOpenGoogleDrive && (
+              <button
+                type="button"
+                onClick={onOpenGoogleDrive}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 rounded-lg px-2.5 py-1 metal-btn-3d transition-all"
+              >
+                <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Google Drive</span>
+              </button>
+            )}
           </div>
           <input
             ref={imgInputRef}

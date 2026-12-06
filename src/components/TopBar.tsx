@@ -2,7 +2,7 @@ import React from 'react';
 import { Film } from 'lucide-react';
 import { STUDIO_LOGO_URL } from '../engine/demoArtworks';
 
-export type WorkspaceTab = 'studio' | 'code' | 'architecture' | 'guide';
+export type WorkspaceTab = 'studio' | 'drive' | 'code' | 'architecture' | 'guide';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -14,6 +14,7 @@ interface TopBarProps {
 
 const NAV_ITEMS: Array<{ key: WorkspaceTab; label: string }> = [
   { key: 'studio', label: 'สตูดิโอพรีวิว' },
+  { key: 'drive', label: 'Google Drive' },
   { key: 'code', label: 'โค้ด GitHub Actions' },
   { key: 'architecture', label: 'สถาปัตยกรรม DSP' },
   { key: 'guide', label: 'คู่มือติดตั้ง' },
